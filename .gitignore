@@ -1,0 +1,26 @@
+# Build artifacts
+*.exe
+*.o
+*.obj
+*.dll
+*.a
+*.lib
+*.pdb
+*.map
+
+# Runtime cache & personal saved data
+ptr_cache/
+ptr/
+*.ptrc
+*.ptr
+entries.json
+entries.txt
+*.log
+
+# Editor & OS files
+.vscode/
+.idea/
+*.swp
+*.bak
+Thumbs.db
+Desktop.ini
