@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026-2027 DreamerMist
+ * MemToolShell - https://github.com/DreamerMist-gif/MemToolShell
+ */
 #ifndef MEM_BACKEND_H
 #define MEM_BACKEND_H
 

@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026-2027 DreamerMist
+ * MemToolShell - https://github.com/DreamerMist-gif/MemToolShell
+ */
 #include "config_store.h"
 #include <windows.h>
 #include <stdio.h>

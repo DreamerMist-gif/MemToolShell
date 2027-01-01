@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026-2027 DreamerMist
+ * MemToolShell - https://github.com/DreamerMist-gif/MemToolShell
+ */
 #ifndef CONFIG_STORE_H
 #define CONFIG_STORE_H
 

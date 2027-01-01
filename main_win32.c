@@ -1,4 +1,9 @@
 /*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026-2027 DreamerMist
+ * MemToolShell - https://github.com/DreamerMist-gif/MemToolShell
+ */
+/*
  * 通用指针链与配置管理控制台 (Win32 GUI 模块化外壳 · 零第三方库)
  *
  * 当前通过 build.bat 链接 mem_backend_real.c（或替换为 mem_backend_stub.c 演示）。

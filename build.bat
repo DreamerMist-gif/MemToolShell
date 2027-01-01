@@ -1,4 +1,6 @@
 @echo off
+rem SPDX-License-Identifier: MIT - Copyright (c) 2026-2027 DreamerMist
+rem MemToolShell - https://github.com/DreamerMist-gif/MemToolShell
 rem Build MemToolShell.exe (64-bit, zero third-party deps) with the real memory backend.
 setlocal
 cd /d "%~dp0"

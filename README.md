@@ -4,6 +4,8 @@
 
 零第三方依赖的轻量级 Windows 指针链扫描与配置管理工具（纯 C11 + Win32 API，MinGW-W64 静态编译）。
 
+> 📖 **图文使用教程**：[`使用教程.html`](使用教程.html) —— 单文件网页（截图内嵌，离线可看），双击用任意浏览器打开即可，无需 Markdown 阅读器。
+
 ## 功能特性
 
 - **进程筛选与自动提权**：启动时自动检测并请求管理员权限（带 `--no-elevate` 防循环）；支持类似 CE 的实时搜索、`仅显示有窗口程序` 过滤，以及 32/64 位自动识别。
@@ -28,7 +30,9 @@ MemToolShell/
 ├── mem_backend_real.c  # 内存读取/写入、指针回溯与缓存交集实现
 ├── config_store.h      # 指针链与配置持久化接口
 ├── config_store.c      # 指针链格式化/解析、零依赖 JSON 读写
-└── build.bat           # MinGW-W64 一键编译脚本
+├── build.bat           # MinGW-W64 一键编译脚本
+├── LICENSE             # MIT 开源许可证
+└── 使用教程.html        # 图文使用教程（单文件，浏览器直接打开）
 ```
 
 ## 编译与运行
@@ -47,6 +51,13 @@ build.bat
 - **多轮重启交集**：建议优先选择游戏本体模块或核心运行时（如 `.NET` 游戏中的 `clr.dll`），避免显卡驱动 DLL（如 `igc32.dll` / `nvd3dum.dll`）。
 - **免责声明**：本工具仅用于学习 Win32 GUI 开发、内存结构分析与本地单机调试，请勿用于违反游戏服务条款或影响他人体验的场景。
 
+## 开源声明
+
+- **许可证**：本项目基于 [MIT License](LICENSE) 开源，版权所有 (c) 2026-2027 DreamerMist。你可以在遵守 MIT 许可（保留版权声明与许可声明）的前提下自由使用、修改、分发本项目。
+- **第三方依赖**：无。全部源码仅调用 Windows 系统自带的 Win32 API（`user32` / `gdi32` / `comctl32` / `comdlg32` / `advapi32` / `shell32` / `ole32` 等）与 MinGW-W64 提供的标准 C 运行库（`-static -static-libgcc` 静态链接，受 GCC Runtime Library Exception 约束），不包含任何第三方开源库。
+- **界面与素材**：未使用任何第三方图标、字体或图片素材，界面全部由系统原生控件绘制。
+- **贡献与反馈**：欢迎在 [GitHub 仓库](https://github.com/DreamerMist-gif/MemToolShell) 提交 Issue 或 Pull Request；参与贡献即表示你同意以 MIT 许可证发布你的改动。
+
 ---
 
 <a id="english"></a>
@@ -54,6 +65,8 @@ build.bat
 # MemToolShell (English)
 
 A lightweight, zero-dependency Windows pointer-chain scanner and entry manager written in pure C11 and the Win32 API, statically compiled with MinGW-W64.
+
+> 📖 **Illustrated tutorial (Chinese)**: open [`使用教程.html`](使用教程.html) in any browser — a single self-contained HTML file with embedded screenshots, no Markdown reader required.
 
 ## Features
 
@@ -79,7 +92,9 @@ MemToolShell/
 ├── mem_backend_real.c  # Process I/O, pointer scan & cached intersection
 ├── config_store.h      # Persistence interface
 ├── config_store.c      # Chain formatting/parsing & zero-dependency JSON I/O
-└── build.bat           # MinGW-W64 build script
+├── build.bat           # MinGW-W64 build script
+├── LICENSE             # MIT license
+└── 使用教程.html        # Illustrated user tutorial (single-file HTML)
 ```
 
 ## Build
@@ -92,6 +107,12 @@ build.bat
 
 This produces a statically linked `MemToolShell.exe`. Close any running instance first if `ld.exe` reports `Permission denied`.
 
+## License
+
+This project is licensed under the [MIT License](LICENSE) — Copyright (c) 2026-2027 DreamerMist.
+
+It has **no third-party dependencies**: only Windows system APIs and the MinGW-W64 C runtime (statically linked with `-static -static-libgcc`, covered by the GCC Runtime Library Exception) are used. All UI elements are drawn with native Win32 controls; no third-party icons, fonts, or assets are included.
+
 ## Disclaimer
 
-Intended for learning Win32 desktop development, memory layout analysis, and local offline debugging only.
+Intended for learning Win32 desktop development, memory layout analysis, and local offline debugging only. Do not use it in violation of any software's terms of service or in ways that harm others' experience. Use at your own risk.

@@ -1,4 +1,9 @@
 /*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026-2027 DreamerMist
+ * MemToolShell - https://github.com/DreamerMist-gif/MemToolShell
+ */
+/*
  * mem_backend_real.c (Merged Version)
  *
  * 合并自两版真实后端实现的优点：

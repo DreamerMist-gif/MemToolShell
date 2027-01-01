@@ -15,6 +15,7 @@ ptr/
 *.ptr
 entries.json
 entries.txt
+space_limit.txt
 *.log
 
 # Editor & OS files
