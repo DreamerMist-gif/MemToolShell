@@ -13,6 +13,7 @@
   - 默认勾选 **`仅4字节对齐偏移`**，并对系统/运行库 DLL 单独限额，避免提前打断深层回溯；
   - 内存满 50,000 条自动落盘至 `ptr_cache\chunk_XXXX.ptrc`（二进制分片），支持 **`上一页` / `下一页`** 分页浏览、懒渲染（超过 500 条默认隐藏并提供 **`列出本页全部`**）；
   - **`保存 .ptr`** 自动将多分片合并打包为单个二进制 `.ptr` 文件；**`加载 .ptr 取交集`** 流式校验（兼容旧版文本 `.ptr`），内置开放寻址指针缓存加速重复读取。
+  - **`预留空间` 上限（MB，默认 1024 即约 1GB）**：指针链总量不再按条数写死，而是按「预留空间 ÷ 每条落盘记录大小」换算，缓存分片、交集结果与保存总量都不会超出该上限，避免盲目调高导致写满磁盘；点击 **`确认`** 生效并持久化到 exe 同目录 `space_limit.txt`，超出磁盘剩余空间的输入会被拒绝，并提醒建议不要多于磁盘剩余空间的三分之一。
 - **持久化配置与直达操作**：
   - 内置零依赖 UTF-8 JSON 读写（固定保存在 exe 同目录 `entries.json`，避免管理员提权后 `System32` 工作目录问题，同时兼容读取旧版 `entries.txt`）；
   - 支持添加、**`重命名`**、删除、单次写入与定时锁定，任何变更与关闭窗口时均自动保存。
@@ -63,6 +64,7 @@ A lightweight, zero-dependency Windows pointer-chain scanner and entry manager w
   - Defaults to **4-byte aligned offsets only** and applies a separate quota to system/runtime DLLs so they do not starve deeper levels;
   - Flushes every 50,000 chains to binary chunks in `ptr_cache\chunk_XXXX.ptrc` with **Prev / Next pagination** and lazy listbox rendering (hides > 500 rows with an explicit *Show All* button);
   - Merges multi-chunk results into a single binary `.ptr` file on save and streams intersections (backward compatible with legacy text `.ptr` files) using an open-addressing pointer read cache.
+  - **Reserved-space limit (MB, default 1024 ≈ 1 GB)**: instead of a hard-coded chain count, the total is derived from *reserved space ÷ per-chain on-disk record size*, capping cache chunks, intersection results and saved files alike so raising the limit cannot silently fill the disk. Click **确认** to apply; the value is persisted to `space_limit.txt` beside the exe. Values larger than the free disk space are rejected, and a confirmation dialog reminds you not to exceed one third of the remaining disk space.
 - **Zero-Dep JSON Config & Auto-Save**:
   - Persists entries to `<exe_dir>\entries.json` (always resolved via `GetModuleFileNameW`, immune to elevated `System32` CWD; backward compatible with `entries.txt`);
   - Supports add, rename, delete, single write, and timed freeze, with automatic saving on every modification and on window close.

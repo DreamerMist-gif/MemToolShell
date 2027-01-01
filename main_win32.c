@@ -12,6 +12,7 @@
 #endif
 
 #include <windows.h>
+#include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <stdio.h>
@@ -39,7 +40,10 @@
 #define PTR_CACHE_DIR          L"ptr_cache"
 #define PTRC_MAGIC             0x43525450u /* 'PTRC' */
 #define PTRC_VERSION           1u
-#define PTR_MAX_TOTAL_CHAINS   2000000
+#define PTR_MAX_TOTAL_CHAINS   2000000  /* 旧版写死的总量上限（条）；现仅用于换算默认预留空间，实际由预留空间上限决定 */
+#define SPACE_LIMIT_FILE       L"space_limit.txt" /* 预留空间上限持久化文件（MB），保存在 exe 同目录 */
+#define SPACE_LIMIT_MIN_MB     1ULL
+#define SPACE_LIMIT_MAX_MB     1048576ULL /* 1 TB，仅防误输入 */
 
 enum {
     IDC_LE_PROC_FILTER = 90, IDC_CHK_WINDOWED, IDC_LBL_PROC_COUNT,
@@ -49,6 +53,7 @@ enum {
     IDC_LE_TARGET_ADDR, IDC_LE_DEPTH, IDC_LE_MAX_OFF, IDC_CHK_ALIGN4,
     IDC_BTN_PTR_SCAN, IDC_BTN_PTR_SAVE, IDC_BTN_PTR_INTERSECT, IDC_BTN_PTR_SHOW_ALL,
     IDC_BTN_PTR_PREV, IDC_LBL_PTR_PAGE, IDC_BTN_PTR_NEXT,
+    IDC_LBL_SPACE, IDC_LE_SPACE, IDC_LBL_SPACE_UNIT, IDC_BTN_SPACE_CONFIRM,
     IDC_LB_CHAINS,
     IDC_LE_ENTRY_NAME, IDC_BTN_ADD_ENTRY,
     IDC_LB_ENTRIES,
@@ -86,6 +91,7 @@ typedef struct App {
     /* 左下：指针链回溯与交集校验 */
     HWND grp_ptr, lbl_taddr, le_target_addr, lbl_depth, le_depth, lbl_moff, le_max_off;
     HWND chk_align4, btn_ptr_prev, lbl_ptr_page, btn_ptr_next;
+    HWND lbl_space, le_space, lbl_space_unit, btn_space_confirm;
     HWND btn_ptr_scan, btn_ptr_save, btn_ptr_intersect, btn_ptr_show_all, lb_chains;
 
     /* 右侧：已保存条目与直达修改/锁定 */
@@ -117,6 +123,8 @@ typedef struct App {
     int chunk_count;       /* ptr_cache 中已落盘分片数量 */
     int cur_page;          /* 当前查看的分片索引 (0-based) */
     int total_chains;      /* 本次扫描/交集总条数 */
+    uint64_t space_limit_bytes; /* 预留物理空间上限（字节）：指针链落盘/保存总量按此换算条数截断 */
+    BOOL space_truncated;  /* 最近一次回溯/交集是否因预留空间用尽而被截断 */
     WCHAR cache_dir[MAX_PATH];
 
     /* 后台指针回溯线程状态 */
@@ -137,6 +145,14 @@ static HINSTANCE g_hinst = NULL;
 
 static void set_status(App* a, const WCHAR* msg) {
     if (a && a->lbl_status) SetWindowTextW(a->lbl_status, msg ? msg : L"");
+}
+
+/* 预留物理空间上限（字节）换算为可落盘的指针链条数：
+ * ptr_cache 分片与合并后的 .ptr 都按 sizeof(PointerChain) 字节/条 记录，总条数 × 每条字节数 不得超过上限。 */
+static uint64_t space_limit_chain_cap(const App* a) {
+    uint64_t bytes = (a && a->space_limit_bytes > 0) ? a->space_limit_bytes : 0;
+    uint64_t n = bytes / sizeof(PointerChain);
+    return (n > 0) ? n : 1;
 }
 
 static bool parse_double_w(const WCHAR* s, double* out) {
@@ -572,13 +588,22 @@ static int ptrc_read_file(const WCHAR* path, PointerChain* out, int max_out) {
 static bool ptr_chunk_flush_cb(const PointerChain* chains, int count, void* user) {
     App* a = (App*)user;
     if (!a || count <= 0) return true;
+    /* 按预留物理空间上限截断：写入总数不得超过 上限字节 / sizeof(PointerChain) */
+    uint64_t cap = space_limit_chain_cap(a);
+    uint64_t used = (uint64_t)a->total_chains;
+    if (used >= cap) { a->space_truncated = TRUE; return false; }
+    int allow = count;
+    if (used + (uint64_t)count > cap) {
+        allow = (int)(cap - used);
+        a->space_truncated = TRUE;
+    }
     ensure_cache_dir(a);
     WCHAR path[MAX_PATH];
     ptrc_chunk_path(a, a->chunk_count, path, MAX_PATH);
-    if (!ptrc_write_file(path, chains, count)) return false;
+    if (!ptrc_write_file(path, chains, allow)) return false;
     a->chunk_count++;
-    a->total_chains += count;
-    return true;
+    a->total_chains += allow;
+    return allow == count; /* 返回 false 通知后端已达预留空间上限，停止继续回溯输出 */
 }
 
 static void update_page_label(App* a) {
@@ -689,6 +714,8 @@ static void set_ptr_controls_enabled(App* a, BOOL enabled) {
     EnableWindow(a->btn_ptr_show_all, enabled);
     EnableWindow(a->btn_attach, enabled);
     EnableWindow(a->chk_align4, enabled);
+    EnableWindow(a->le_space, enabled);
+    EnableWindow(a->btn_space_confirm, enabled);
     SetWindowTextW(a->btn_ptr_scan, enabled ? L"自动指针回溯" : L"取消回溯");
 }
 
@@ -714,6 +741,7 @@ static void on_ptr_scan(App* a) {
         return;
     }
     ptrc_clear_dir(a);
+    a->space_truncated = FALSE;
     ZeroMemory(&a->ptr_req_cfg, sizeof(a->ptr_req_cfg));
     a->ptr_req_cfg.max_depth = 4;
     a->ptr_req_cfg.max_offset = 0x800;
@@ -721,7 +749,9 @@ static void on_ptr_scan(App* a) {
     a->ptr_req_cfg.align4_only = (SendMessageW(a->chk_align4, BM_GETCHECK, 0, 0) == BST_CHECKED);
     a->ptr_req_cfg.on_flush = ptr_chunk_flush_cb;
     a->ptr_req_cfg.flush_user = a;
-    a->ptr_req_cfg.max_total_results = PTR_MAX_TOTAL_CHAINS;
+    /* 总量上限不再按链数量写死，而是由「预留空间上限(MB) ÷ sizeof(PointerChain)」换算得出 */
+    uint64_t cap = space_limit_chain_cap(a);
+    a->ptr_req_cfg.max_total_results = (cap > (uint64_t)INT32_MAX) ? INT32_MAX : (int)cap;
     a->ptr_req_cfg.on_progress = ptr_progress_cb;
     a->ptr_req_cfg.progress_user = a;
     a->ptr_req_cfg.cancel_flag = &a->ptr_cancel;
@@ -771,9 +801,12 @@ static void on_ptr_scan_done(App* a) {
         refresh_chain_listbox(a, FALSE);
         update_page_label(a);
     }
-    WCHAR msg[320];
-    swprintf(msg, 320, L"%ls%ls", backend_last_error(a->backend),
-             a->chunk_count > 0 ? L"（已分片暂存 ptr_cache/，可翻页查看或打包保存）" : L"");
+    WCHAR msg[512];
+    int stored = a->total_chains > 0 ? a->total_chains : a->chain_count;
+    BOOL hit_cap = (a->space_truncated || (uint64_t)stored >= space_limit_chain_cap(a));
+    swprintf(msg, 512, L"%ls%ls%ls", backend_last_error(a->backend),
+             a->chunk_count > 0 ? L"（已分片暂存 ptr_cache/，可翻页查看或打包保存）" : L"",
+             hit_cap ? L"；已达预留空间上限，后续指针链已截断。" : L"");
     set_status(a, msg);
 }
 
@@ -829,12 +862,13 @@ static void on_ptr_intersect(App* a) {
     bool is_binary = (fread(&hdr, sizeof(hdr), 1, f) == 1 && hdr.magic == PTRC_MAGIC && hdr.version == PTRC_VERSION);
 
     ptrc_clear_dir(a);
-    int total_in = 0, total_kept = 0, kept_fill = 0;
+    a->space_truncated = FALSE;
+    int total_in = 0, kept_fill = 0;
     int err = 0;
 
     if (is_binary) {
         uint32_t remain = hdr.count;
-        while (remain > 0) {
+        while (remain > 0 && !a->space_truncated) {
             int batch = (remain > (uint32_t)MT_MAX_CHAINS) ? MT_MAX_CHAINS : (int)remain;
             int got = (int)fread(loaded, sizeof(PointerChain), (size_t)batch, f);
             if (got <= 0) break;
@@ -844,9 +878,12 @@ static void on_ptr_intersect(App* a) {
                                               kept_buf + kept_fill, MT_MAX_CHAINS - kept_fill);
             if (k < 0) { err = 1; break; }
             kept_fill += k;
-            total_kept += k;
             if (kept_fill >= MT_MAX_CHAINS) {
-                if (!ptr_chunk_flush_cb(kept_buf, kept_fill, a)) { err = 1; break; }
+                if (!ptr_chunk_flush_cb(kept_buf, kept_fill, a)) {
+                    kept_fill = 0;
+                    if (a->space_truncated) break; /* 预留空间用尽：正常截断结束 */
+                    err = 1; break;
+                }
                 kept_fill = 0;
             }
         }
@@ -862,7 +899,7 @@ static void on_ptr_intersect(App* a) {
         total_in = lc;
         int k = backend_pointer_intersect(a->backend, new_addr, loaded, lc, kept_buf, MT_MAX_CHAINS);
         if (k < 0) err = 1;
-        else { kept_fill = k; total_kept = k; }
+        else kept_fill = k;
     }
     free(loaded);
 
@@ -877,20 +914,28 @@ static void on_ptr_intersect(App* a) {
         free(kept_buf);
         load_page_chunk(a, 0, FALSE);
     } else {
+        /* 未分片（单页内存结果）时同样按预留空间上限截断 */
+        uint64_t cap = space_limit_chain_cap(a);
+        if ((uint64_t)kept_fill > cap) {
+            kept_fill = (int)cap;
+            a->space_truncated = TRUE;
+        }
         if (kept_fill > 0) memcpy(a->chains, kept_buf, (size_t)kept_fill * sizeof(PointerChain));
         free(kept_buf);
         a->chain_count = kept_fill;
-        a->total_chains = total_kept;
+        a->total_chains = kept_fill;
         a->cur_page = 0;
         sort_chains_by_quality(a);
         refresh_chain_listbox(a, FALSE);
         update_page_label(a);
     }
 
-    WCHAR msg[256];
-    swprintf(msg, 256, L"交集校验完成：%d -> %d 条稳定链（共 %d 页）%ls",
-             total_in, total_kept, a->chunk_count > 0 ? a->chunk_count : (total_kept > 0 ? 1 : 0),
-             a->chains_hidden ? L"；当前页已默认隐藏，可点「列出全部」。" : L"。");
+    int stored = (a->chunk_count > 0) ? a->total_chains : kept_fill;
+    WCHAR msg[512];
+    swprintf(msg, 512, L"交集校验完成：%d -> %d 条稳定链（共 %d 页）%ls%ls",
+             total_in, stored, a->chunk_count > 0 ? a->chunk_count : (stored > 0 ? 1 : 0),
+             a->chains_hidden ? L"；当前页已默认隐藏，可点「列出全部」。" : L"。",
+             a->space_truncated ? L"已达预留空间上限，后续稳定链已截断。" : L"");
     set_status(a, msg);
 }
 
@@ -1032,6 +1077,99 @@ static bool auto_save_cfg(App* a) {
     return entries_file_save(path, a->entries, a->entry_count);
 }
 
+/* ======================== 预留物理空间上限（以磁盘空间限制指针链总量） ======================== */
+/* 旧版在代码里写死 2,000,000 条总量上限：按每条指针链落盘记录 sizeof(PointerChain) 字节计约 580 MB。
+ * 这里向上取整到 1 GB（1024 MB）作为输入框默认值，用户可手动调整并通过「确认」生效。 */
+static uint64_t space_limit_default_mb(void) {
+    const uint64_t gb = 1024ULL * 1024ULL * 1024ULL;
+    uint64_t old_bytes = (uint64_t)PTR_MAX_TOTAL_CHAINS * sizeof(PointerChain);
+    uint64_t n_gb = (old_bytes + gb - 1) / gb;
+    if (n_gb < 1) n_gb = 1;
+    return n_gb * 1024ULL;
+}
+
+static void space_limit_load(App* a) {
+    a->space_limit_bytes = space_limit_default_mb() * 1024ULL * 1024ULL;
+    WCHAR path[MAX_PATH];
+    get_exe_rel_path(SPACE_LIMIT_FILE, path, MAX_PATH);
+    FILE* f = _wfopen(path, L"rb");
+    if (!f) return;
+    char line[64] = {0};
+    if (fgets(line, sizeof(line), f)) {
+        unsigned long long mb = strtoull(line, NULL, 10);
+        if (mb >= SPACE_LIMIT_MIN_MB && mb <= SPACE_LIMIT_MAX_MB) {
+            a->space_limit_bytes = (uint64_t)mb * 1024ULL * 1024ULL;
+        }
+    }
+    fclose(f);
+}
+
+static bool space_limit_save(uint64_t mb) {
+    WCHAR path[MAX_PATH];
+    get_exe_rel_path(SPACE_LIMIT_FILE, path, MAX_PATH);
+    FILE* f = _wfopen(path, L"wb");
+    if (!f) return false;
+    fprintf(f, "%llu\n", (unsigned long long)mb);
+    fclose(f);
+    return true;
+}
+
+static void on_space_confirm(App* a) {
+    WCHAR buf[64] = {0};
+    GetWindowTextW(a->le_space, buf, 64);
+    WCHAR* end = NULL;
+    unsigned long long mb = wcstoull(buf, &end, 10);
+    while (end && (*end == L' ' || *end == L'\t' || *end == L'\r' || *end == L'\n')) end++;
+    if (end == buf || !end || *end != 0 || mb < SPACE_LIMIT_MIN_MB || mb > SPACE_LIMIT_MAX_MB) {
+        WCHAR msg[256];
+        swprintf(msg, 256, L"请输入有效的预留空间上限（%llu ~ %llu MB 的整数）。\n当前输入：%ls",
+                 (unsigned long long)SPACE_LIMIT_MIN_MB, (unsigned long long)SPACE_LIMIT_MAX_MB,
+                 buf[0] ? buf : L"（空）");
+        MessageBoxW(a->hwnd, msg, L"预留物理空间上限", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    ensure_cache_dir(a);
+    ULARGE_INTEGER avail;
+    avail.QuadPart = 0;
+    BOOL has_free = GetDiskFreeSpaceExW(a->cache_dir, &avail, NULL, NULL);
+    uint64_t free_bytes = has_free ? (uint64_t)avail.QuadPart : 0;
+    uint64_t req_bytes = (uint64_t)mb * 1024ULL * 1024ULL;
+    if (has_free && req_bytes > free_bytes) {
+        WCHAR msg[320];
+        swprintf(msg, 320,
+                 L"设置失败：预留空间 %llu MB 超过了所在磁盘的剩余空间（约 %llu MB）。\n请改小数值后再确认。",
+                 mb, (unsigned long long)(free_bytes / (1024ULL * 1024ULL)));
+        MessageBoxW(a->hwnd, msg, L"预留物理空间上限", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    a->space_limit_bytes = req_bytes;
+    space_limit_save(mb);
+    uint64_t cap = space_limit_chain_cap(a);
+    WCHAR canon[32];
+    swprintf(canon, 32, L"%llu", mb);
+    SetWindowTextW(a->le_space, canon);
+
+    WCHAR msg[512];
+    if (has_free) {
+        uint64_t free_mb = free_bytes / (1024ULL * 1024ULL);
+        uint64_t third_mb = free_bytes / 3 / (1024ULL * 1024ULL);
+        swprintf(msg, 512,
+                 L"设置成功！\n\n预留空间上限：%llu MB（约可保存 %llu 条指针链）\n所在磁盘剩余空间：约 %llu MB\n建议不要多于磁盘剩余空间的三分之一（约 %llu MB）。",
+                 mb, (unsigned long long)cap, (unsigned long long)free_mb, (unsigned long long)third_mb);
+    } else {
+        swprintf(msg, 512,
+                 L"设置成功！\n\n预留空间上限：%llu MB（约可保存 %llu 条指针链）\n建议不要多于磁盘剩余空间的三分之一。",
+                 mb, (unsigned long long)cap);
+    }
+    MessageBoxW(a->hwnd, msg, L"预留物理空间上限", MB_OK | MB_ICONINFORMATION);
+
+    WCHAR st[200];
+    swprintf(st, 200, L"预留空间上限已设为 %llu MB（约 %llu 条指针链），指针链保存/截断将按此空间上限执行。",
+             mb, (unsigned long long)cap);
+    set_status(a, st);
+}
+
 static void on_save_cfg(App* a) {
     WCHAR path[MAX_PATH];
     get_exe_rel_path(ENTRIES_FILE, path, MAX_PATH);
@@ -1160,10 +1298,31 @@ static void on_freeze_timer(App* a) {
 }
 
 /* ======================== 控件创建与自适应布局 ======================== */
+/* 原生 EDIT 默认不支持 Ctrl+A 全选，统一用子类补齐：
+ * WM_KEYDOWN(VK_A + Ctrl) → EM_SETSEL(0,-1)；
+ * 同时吞掉 TranslateMessage 为 Ctrl+A 生成的 WM_CHAR(0x01)，否则 'a' 会被插入并冲掉刚选中的内容。 */
+static LRESULT CALLBACK CtrlAEditSub(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR uid, DWORD_PTR ref) {
+    (void)uid; (void)ref;
+    if (msg == WM_KEYDOWN && wp == 'A') {
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            SendMessageW(h, EM_SETSEL, 0, (LPARAM)-1);
+            return 0;
+        }
+    } else if (msg == WM_CHAR && wp == 1) {
+        return 0;
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+static void install_ctrl_a(HWND hEdit) {
+    if (hEdit) SetWindowSubclass(hEdit, CtrlAEditSub, 1, 0);
+}
+
 static HWND mk(App* a, DWORD ex, const WCHAR* cls, const WCHAR* txt, DWORD st, int id, HFONT f) {
     HWND hw = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | st,
                               0, 0, 10, 10, a->hwnd, (HMENU)(INT_PTR)id, g_hinst, NULL);
     if (hw && f) SendMessageW(hw, WM_SETFONT, (WPARAM)f, TRUE);
+    if (hw && _wcsicmp(cls, L"EDIT") == 0) install_ctrl_a(hw);
     return hw;
 }
 
@@ -1217,6 +1376,15 @@ static void init_ui(App* a) {
     a->btn_ptr_prev = mk(a, 0, L"BUTTON", L"上一页", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_PTR_PREV, a->font);
     a->lbl_ptr_page = mk(a, 0, L"STATIC", L"第 0 / 0 页", SS_CENTERIMAGE | SS_CENTER, IDC_LBL_PTR_PAGE, a->font);
     a->btn_ptr_next = mk(a, 0, L"BUTTON", L"下一页", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_PTR_NEXT, a->font);
+    /* 预留物理空间上限：以磁盘空间大小限制指针链落盘/保存总量（默认约 1GB） */
+    a->lbl_space = mk(a, 0, L"STATIC", L"预留空间:", SS_CENTERIMAGE, 0, a->font);
+    WCHAR def_space[32];
+    swprintf(def_space, 32, L"%llu",
+             (unsigned long long)(a->space_limit_bytes / (1024ULL * 1024ULL)));
+    a->le_space = mk(a, WS_EX_CLIENTEDGE, L"EDIT", def_space,
+                     ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP, IDC_LE_SPACE, a->font);
+    a->lbl_space_unit = mk(a, 0, L"STATIC", L"MB", SS_CENTERIMAGE, 0, a->font);
+    a->btn_space_confirm = mk(a, 0, L"BUTTON", L"确认", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_SPACE_CONFIRM, a->font);
     a->lb_chains = mk(a, WS_EX_CLIENTEDGE, L"LISTBOX", L"", LBS_NOTIFY | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP, IDC_LB_CHAINS, a->font);
 
     /* 右侧：配置保存 + 直接修改/锁定 */
@@ -1325,6 +1493,11 @@ static void app_layout(App* a) {
     MoveWindow(a->lbl_ptr_page, px + 70, y, 84, 24, TRUE);
     MoveWindow(a->btn_ptr_next, px + 160, y, 64, 24, TRUE);
     y += 30;
+    MoveWindow(a->lbl_space, pad + 12, y, 70, 24, TRUE);
+    MoveWindow(a->le_space, pad + 86, y, 90, 24, TRUE);
+    MoveWindow(a->lbl_space_unit, pad + 180, y, 28, 24, TRUE);
+    MoveWindow(a->btn_space_confirm, pad + 214, y, 64, 24, TRUE);
+    y += 30;
     MoveWindow(a->lb_chains, pad + 12, y, left_w - 24, ptr_h - (y - ptr_y) - 10, TRUE);
 
     /* 3. 已保存条目 */
@@ -1389,8 +1562,8 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_GETMINMAXINFO: {
         MINMAXINFO* mmi = (MINMAXINFO*)lParam;
-        mmi->ptMinTrackSize.x = 960;
-        mmi->ptMinTrackSize.y = 650;
+        mmi->ptMinTrackSize.x = 980;
+        mmi->ptMinTrackSize.y = 690;
         return 0;
     }
     case WM_ERASEBKGND:
@@ -1473,6 +1646,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         case IDC_BTN_PTR_INTERSECT: on_ptr_intersect(a); break;
         case IDC_BTN_PTR_PREV:      on_ptr_page(a, -1); break;
         case IDC_BTN_PTR_NEXT:      on_ptr_page(a, +1); break;
+        case IDC_BTN_SPACE_CONFIRM: on_space_confirm(a); break;
         case IDC_BTN_PTR_SHOW_ALL:
             if (a->chain_count > 0) {
                 refresh_chain_listbox(a, TRUE);
@@ -1571,6 +1745,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrev, PWSTR pCmd, int nShow)
     a->white_brush = GetSysColorBrush(COLOR_WINDOW);
     a->font = make_font(-13, FALSE);
     a->font_bold = make_font(-13, TRUE);
+    space_limit_load(a);
     g_app = a;
 
     WNDCLASSW wc;
@@ -1587,7 +1762,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrev, PWSTR pCmd, int nShow)
         return 1;
     }
 
-    RECT wr = {0, 0, 1140, 710};
+    RECT wr = {0, 0, 1140, 740};
     AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
     HWND hwnd = CreateWindowExW(0, MAIN_CLASS, APP_TITLE, WS_OVERLAPPEDWINDOW,
                                 CW_USEDEFAULT, CW_USEDEFAULT,
